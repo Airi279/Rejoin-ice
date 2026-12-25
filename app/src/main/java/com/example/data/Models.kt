@@ -48,6 +48,7 @@ enum class VirtualDisplayResolution(
     val label: String,
     val hint: String
 ) {
+    MATCH_TILE("match_tile", 0, 0, 0, "เท่าเรียงจอ", "พอดีช่อง"),
     HD_640("640x360", 640, 360, 160, "640×360", "มาตรฐาน"),
     MD_480("480x270", 480, 270, 120, "480×270", "ประหยัด"),
     LD_320("320x180", 320, 180, 100, "320×180", "ต่ำสุด");

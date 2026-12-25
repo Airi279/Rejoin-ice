@@ -657,49 +657,59 @@ fun SettingsScreen(
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "ลดขนาดเพื่อประหยัด GPU และ RAM (กด Start หรือ Rejoin เพื่อเริ่มใช้ขนาดใหม่)",
+                                    text = "เลือกขนาดจอเสมือน — เท่าเรียงจอ (พอดี 1 ช่องเหมือนตอนเรียงจอปกติ) หรือเลือกขนาดคงที่ (กด Start หรือ Rejoin เพื่อเริ่มใช้)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary
                                 )
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    VirtualDisplayResolution.entries.forEach { preset ->
-                                        val selected = settings.virtualDisplayResolution == preset
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) EmeraldContainer else SurfaceSlateHigh,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (selected) EmeraldPrimary.copy(alpha = 0.7f) else WaffleBorder.copy(alpha = 0.4f)
-                                            ),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .clickable { onVirtualDisplayResolutionChange(preset) }
-                                                .testTag("vd_res_${preset.key}")
+                                    VirtualDisplayResolution.entries.chunked(2).forEach { rowPresets ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Column(
-                                                modifier = Modifier.fillMaxSize(),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Center
-                                            ) {
-                                                Text(
-                                                    text = preset.label,
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontFamily = MonoFontFamily,
-                                                        fontWeight = FontWeight.Bold
+                                            rowPresets.forEach { preset ->
+                                                val selected = settings.virtualDisplayResolution == preset
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = if (selected) EmeraldContainer else SurfaceSlateHigh,
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (selected) EmeraldPrimary.copy(alpha = 0.7f) else WaffleBorder.copy(alpha = 0.4f)
                                                     ),
-                                                    color = if (selected) EmeraldPrimary else TextPrimary,
-                                                    maxLines = 1
-                                                )
-                                                Text(
-                                                    text = preset.hint,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (selected) EmeraldPrimary.copy(alpha = 0.9f) else TextMuted,
-                                                    maxLines = 1
-                                                )
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .clickable { onVirtualDisplayResolutionChange(preset) }
+                                                        .testTag("vd_res_${preset.key}")
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                                        verticalArrangement = Arrangement.Center
+                                                    ) {
+                                                        Text(
+                                                            text = preset.label,
+                                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                                fontFamily = MonoFontFamily,
+                                                                fontWeight = FontWeight.Bold
+                                                            ),
+                                                            color = if (selected) EmeraldPrimary else TextPrimary,
+                                                            maxLines = 1
+                                                        )
+                                                        Text(
+                                                            text = preset.hint,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (selected) EmeraldPrimary.copy(alpha = 0.9f) else TextMuted,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (rowPresets.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
                                             }
                                         }
                                     }

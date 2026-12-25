@@ -30,6 +30,7 @@ import com.example.data.RemoteCommand
 import com.example.data.SystemStatsSnapshot
 import com.example.data.VaultAccountEntry
 import com.example.data.VaultCategory
+import com.example.data.VirtualDisplayResolution
 import com.example.data.WatchdogSettings
 import com.example.data.WorkerSlotState
 import com.example.data.WorkerStatusSnapshot
@@ -295,8 +296,8 @@ class WatchdogForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopWatchdogLoop()
-                WatchdogRuntimeHub.addLog("SYSTEM", "หยุดระบบเฝ้าดู Ice Cream แล้ว")
+                stopWatchdogLoop(destroyVirtualDisplays = true, forceStopClones = true)
+                WatchdogRuntimeHub.addLog("SYSTEM", "หยุดระบบเฝ้าดูและสั่งปิดทุกตัวโคลนแล้ว")
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -383,8 +384,8 @@ class WatchdogForegroundService : Service() {
     }
 
     private fun closeOverlayAndReturnToApp() {
-        stopWatchdogLoop()
-        WatchdogRuntimeHub.addLog("SYSTEM", "ปิดหน้าต่างสถานะและกลับเข้าหน้าหลัก Ice Cream")
+        stopWatchdogLoop(destroyVirtualDisplays = true, forceStopClones = true)
+        WatchdogRuntimeHub.addLog("SYSTEM", "ปิดหน้าต่างสถานะ ปิดทุกตัวโคลน และกลับเข้าหน้าหลัก Ice Cream")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
 
@@ -999,7 +1000,10 @@ class WatchdogForegroundService : Service() {
         }
     }
 
-    private fun stopWatchdogLoop(destroyVirtualDisplays: Boolean = true) {
+    private fun stopWatchdogLoop(
+        destroyVirtualDisplays: Boolean = true,
+        forceStopClones: Boolean = false
+    ) {
         WatchdogRuntimeHub.setWatchdogRunning(false)
         val needRestoreDisplay = displayTweaksApplied
         val needRestoreAnim = animTweaksApplied
@@ -1021,10 +1025,40 @@ class WatchdogForegroundService : Service() {
         lastProcSampleMap = emptyMap()
         lastProcTotalCpuTicks = 0L
         activeLaunchPackages = null
-        if (destroyVirtualDisplays && WatchdogRuntimeHub.virtualDisplayIds.value.isNotEmpty()) {
+        val trackedVdPkgs = WatchdogRuntimeHub.virtualDisplayIds.value.keys.toList()
+        val hadVirtualDisplays = destroyVirtualDisplays && trackedVdPkgs.isNotEmpty()
+        if (hadVirtualDisplays) {
             WatchdogRuntimeHub.clearVirtualDisplayIds()
+        }
+        if (forceStopClones || hadVirtualDisplays) {
+            val repoRef = repository
+            val wasRooted = WatchdogRuntimeHub.isRooted.value
             CoroutineScope(Dispatchers.IO).launch {
-                runCatching { VirtualDisplayManager.destroyAllDisplays() }
+                if (forceStopClones) {
+                    val savedPkgs = runCatching {
+                        repoRef.accountsFlow.first().map { it.packageName }
+                    }.getOrDefault(emptyList())
+                    val allPkgs = (savedPkgs + trackedVdPkgs).distinct()
+                    if (allPkgs.isNotEmpty()) {
+                        allPkgs.forEach { pkg ->
+                            WatchdogRuntimeHub.updateRuntimeState(
+                                packageName = pkg,
+                                status = CloneStatus.DISCONNECTED,
+                                processRunning = false
+                            )
+                        }
+                        if (wasRooted != false) {
+                            val stoppedCount = runCatching {
+                                RootHelper.forceStopPackages(allPkgs)
+                            }.getOrDefault(0)
+                            WatchdogRuntimeHub.addLog("SYSTEM", "ปิดตัวโคลนทั้งหมดแล้ว ($stoppedCount/${allPkgs.size} ตัว)")
+                        }
+                    }
+                }
+                // Destroy Virtual Displays after force-stopping clones so they do not flash onto Display 0
+                if (hadVirtualDisplays) {
+                    runCatching { VirtualDisplayManager.destroyAllDisplays() }
+                }
             }
         }
         if (needRestoreDisplay || needRestoreAnim || needRestoreRefresh || needRestoreRotation) {
@@ -2189,17 +2223,25 @@ class WatchdogForegroundService : Service() {
                     return false
                 }
                 val vdRes = settings.virtualDisplayResolution
+                val enabledCountForVd = if (vdRes == VirtualDisplayResolution.MATCH_TILE) {
+                    repository.accountsFlow.first().count { it.enabled }.coerceAtLeast(1)
+                } else 1
+                val (vdW, vdH, vdDpi) = RootHelper.resolveVirtualDisplaySize(
+                    applicationContext,
+                    vdRes,
+                    enabledCountForVd
+                )
                 val vdResult = VirtualDisplayManager.createOrGetDisplay(
                     context = applicationContext,
                     packageName = pkg,
-                    width = vdRes.width,
-                    height = vdRes.height,
-                    dpi = vdRes.dpi
+                    width = vdW,
+                    height = vdH,
+                    dpi = vdDpi
                 )
                 vdResult.onSuccess { dId ->
                     targetVirtualDisplayId = dId
                     WatchdogRuntimeHub.setVirtualDisplayId(pkg, dId)
-                    WatchdogRuntimeHub.setVirtualDisplayStatus("Virtual Display พร้อมใช้งาน (D$dId • ${vdRes.label})")
+                    WatchdogRuntimeHub.setVirtualDisplayStatus("Virtual Display พร้อมใช้งาน (D$dId • ${vdW}×${vdH})")
                 }.onFailure { err ->
                     val reason = err.message ?: "สร้าง Virtual Display ไม่ผ่าน"
                     WatchdogRuntimeHub.removeVirtualDisplayId(pkg)
@@ -2217,6 +2259,14 @@ class WatchdogForegroundService : Service() {
 
             if (targetVirtualDisplayId != null) {
                 val vdRes = settings.virtualDisplayResolution
+                val enabledCountForVd = if (vdRes == VirtualDisplayResolution.MATCH_TILE) {
+                    repository.accountsFlow.first().count { it.enabled }.coerceAtLeast(1)
+                } else 1
+                val (vdW, vdH, _) = RootHelper.resolveVirtualDisplaySize(
+                    applicationContext,
+                    vdRes,
+                    enabledCountForVd
+                )
                 val needsMoveFromMain = previousVirtualDisplayId != targetVirtualDisplayId
                 if (isAutoRejoin || forceStopBeforeLaunch || needsMoveFromMain) {
                     RootHelper.forceStopAndWait(pkg, maxWaitMs = 2000L)
@@ -2225,14 +2275,14 @@ class WatchdogForegroundService : Service() {
                 RootHelper.applyAppClonerFloatingBounds(
                     context = applicationContext,
                     packageName = pkg,
-                    bounds = Rect(0, 0, vdRes.width, vdRes.height),
+                    bounds = Rect(0, 0, vdW, vdH),
                     stopFirst = false,
                     allowNegativeCache = true,
                     disableFloatingIfPossible = true
                 ).onSuccess { xmlPath ->
                     WatchdogRuntimeHub.addLog(
                         pkg,
-                        "ปิด Floating/ขยายเต็มจอ D$targetVirtualDisplayId [0,0,${vdRes.width},${vdRes.height}] -> ${xmlPath.substringAfterLast('/')}"
+                        "ปิด Floating/ขยายเต็มจอ D$targetVirtualDisplayId [0,0,$vdW,$vdH] -> ${xmlPath.substringAfterLast('/')}"
                     )
                 }.onFailure { err ->
                     if (!isAutoRejoin) {
@@ -2262,7 +2312,7 @@ class WatchdogForegroundService : Service() {
                     WatchdogRuntimeHub.addLog(pkg, msg, isError = false)
                     serviceScope.launch {
                         delay(1_200L)
-                        RootHelper.ensureTaskFullscreenOnDisplay(pkg, vdRes.width, vdRes.height)
+                        RootHelper.ensureTaskFullscreenOnDisplay(pkg, vdW, vdH)
                     }
                 }.onFailure { err ->
                     WatchdogRuntimeHub.addLog(
@@ -2390,7 +2440,7 @@ class WatchdogForegroundService : Service() {
 
     override fun onDestroy() {
         // Keep live virtual displays intact on system-initiated service restart (START_STICKY)
-        stopWatchdogLoop(destroyVirtualDisplays = false)
+        stopWatchdogLoop(destroyVirtualDisplays = false, forceStopClones = false)
         serviceScope.cancel()
         super.onDestroy()
     }

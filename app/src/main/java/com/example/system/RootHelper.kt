@@ -15,6 +15,7 @@ import com.example.data.CloneAccount
 import com.example.data.CookieBatchResult
 import com.example.data.CookieCopyFormat
 import com.example.data.CookieInjectResult
+import com.example.data.VirtualDisplayResolution
 import com.example.data.WindowTileResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -148,6 +149,18 @@ object RootHelper {
         if (!isValidPackageName(packageName)) return@withContext false
         val res = runSuCommand("am force-stop ${shQuote(packageName)}", timeoutSec = 6L)
         res.exitCode == 0
+    }
+
+    /**
+     * Force-stops multiple packages in a single batched `su` command so stopping
+     * all clones is fast and avoids spawning one root shell per clone.
+     */
+    suspend fun forceStopPackages(packageNames: List<String>): Int = withContext(Dispatchers.IO) {
+        val valid = packageNames.filter { isValidPackageName(it) }.distinct()
+        if (valid.isEmpty()) return@withContext 0
+        val cmd = valid.joinToString("; ") { "am force-stop ${shQuote(it)}" }
+        val res = runSuCommand(cmd, timeoutSec = 10L)
+        if (res.exitCode == 0) valid.size else 0
     }
 
     /**
@@ -362,6 +375,31 @@ object RootHelper {
         val (screenW, screenH) = readDisplaySize(context, forceLandscape = forceLandscape)
         val (safeTop, safeBottom) = readSafeVerticalInsets(context)
         return computeGridBoundsForDisplay(screenW, screenH, safeCount, safeTop, safeBottom)
+    }
+
+    /**
+     * Resolves concrete (width, height, dpi) for a Virtual Display.
+     * When [resolution] is [VirtualDisplayResolution.MATCH_TILE], uses the exact dimensions
+     * of a single cell from [computeGridBounds] in landscape mode (clamped to daemon limits).
+     */
+    fun resolveVirtualDisplaySize(
+        context: Context,
+        resolution: VirtualDisplayResolution,
+        enabledCloneCount: Int
+    ): Triple<Int, Int, Int> {
+        if (resolution != VirtualDisplayResolution.MATCH_TILE) {
+            return Triple(resolution.width, resolution.height, resolution.dpi)
+        }
+        val tile = computeGridBounds(
+            context = context,
+            count = enabledCloneCount.coerceAtLeast(1),
+            forceLandscape = true
+        ).firstOrNull() ?: return Triple(640, 360, 160)
+        val w = tile.width().coerceIn(320, 1920)
+        val h = tile.height().coerceIn(180, 1080)
+        // Scale DPI proportionally to height so in-game UI stays crisp and matches normal phone proportions
+        val dpi = (h * 160 / 360).coerceIn(120, 320)
+        return Triple(w, h, dpi)
     }
 
     private fun computeGridBoundsForDisplay(

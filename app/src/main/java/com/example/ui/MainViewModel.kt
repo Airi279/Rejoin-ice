@@ -405,9 +405,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendVirtualTap(packageName: String, normX: Float, normY: Float) {
-        val res = settings.value.virtualDisplayResolution
+        val (w, h, _) = RootHelper.resolveVirtualDisplaySize(
+            appContext,
+            settings.value.virtualDisplayResolution,
+            accounts.value.count { it.enabled }.coerceAtLeast(1)
+        )
         viewModelScope.launch(Dispatchers.IO) {
-            VirtualDisplayManager.sendTap(packageName, normX, normY, res.width, res.height)
+            VirtualDisplayManager.sendTap(packageName, normX, normY, w, h)
         }
     }
 
@@ -419,9 +423,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         normY2: Float,
         durationMs: Int = 220
     ) {
-        val res = settings.value.virtualDisplayResolution
+        val (w, h, _) = RootHelper.resolveVirtualDisplaySize(
+            appContext,
+            settings.value.virtualDisplayResolution,
+            accounts.value.count { it.enabled }.coerceAtLeast(1)
+        )
         viewModelScope.launch(Dispatchers.IO) {
-            VirtualDisplayManager.sendSwipe(packageName, normX1, normY1, normX2, normY2, durationMs, res.width, res.height)
+            VirtualDisplayManager.sendSwipe(packageName, normX1, normY1, normX2, normY2, durationMs, w, h)
         }
     }
 

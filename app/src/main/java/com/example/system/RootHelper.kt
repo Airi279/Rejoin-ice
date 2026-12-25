@@ -765,7 +765,8 @@ object RootHelper {
         bounds: Rect,
         stopFirst: Boolean = true,
         userId: Int = 0,
-        allowNegativeCache: Boolean = true
+        allowNegativeCache: Boolean = true,
+        disableFloatingIfPossible: Boolean = false
     ): Result<String> {
         if (!isValidPackageName(packageName)) {
             return Result.failure(IllegalArgumentException("ชื่อแพ็กเกจไม่ถูกต้อง"))
@@ -812,6 +813,25 @@ object RootHelper {
                     return Result.failure(IllegalStateException("ชนิดคีย์ $key ไม่ใช่ int"))
                 }
                 el.setAttribute("value", values[idx].toString())
+            }
+        }
+
+        if (disableFloatingIfPossible) {
+            val floatingBoolRegex = Regex(
+                """^app_cloner_.*floating.*(enabled|active|mode|minimized)$""",
+                RegexOption.IGNORE_CASE
+            )
+            val children = root.childNodes
+            for (i in 0 until children.length) {
+                val node = children.item(i)
+                if (node is Element && node.tagName == "boolean") {
+                    val keyName = node.getAttribute("name")
+                    when {
+                        floatingBoolRegex.matches(keyName) -> node.setAttribute("value", "false")
+                        keyName.equals("app_cloner_window_maximized", ignoreCase = true) -> node.setAttribute("value", "true")
+                        keyName.equals("app_cloner_window_minimized", ignoreCase = true) -> node.setAttribute("value", "false")
+                    }
+                }
             }
         }
 

@@ -792,7 +792,7 @@ class WatchdogForegroundService : Service() {
                     virtualDisplaysSyncedOnStart = true
                     syncExistingVirtualDisplays(initialSettings, initialRooted)
                 }
-                if (!skipInitialTile && initialRooted && initialSettings.autoTileWindows && !initialSettings.useVirtualDisplays && !WatchdogRuntimeHub.isLaunchingAll.value) {
+                if (!skipInitialTile && initialRooted && (initialSettings.autoTileWindows || initialSettings.useVirtualDisplays) && !WatchdogRuntimeHub.isLaunchingAll.value) {
                     val enabledPkgs = repository.accountsFlow.first().filter { it.enabled }.map { it.packageName }
                     RootHelper.disableFreeformWindowSupport()
                     RootHelper.clearStuckFreeformTasks(enabledPkgs)
@@ -2055,13 +2055,15 @@ class WatchdogForegroundService : Service() {
                 }
 
                 val enabledPkgs = enabled.map { it.packageName }
-                if (rooted && settings.autoTileWindows && !settings.useVirtualDisplays) {
+                if (rooted && (settings.autoTileWindows || settings.useVirtualDisplays)) {
                     RootHelper.disableFreeformWindowSupport()
                     RootHelper.clearStuckFreeformTasks(enabledPkgs, removeStacks = true)
-                    if (RootHelper.lockLandscapeOnce()) {
-                        landscapeLockedByWatchdog = true
+                    if (!settings.useVirtualDisplays) {
+                        if (RootHelper.lockLandscapeOnce()) {
+                            landscapeLockedByWatchdog = true
+                        }
+                        delay(700L)
                     }
-                    delay(700L)
                 }
 
                 // Compute FULL landscape grid up front (RoyXer XML method, only when Virtual: OFF)
@@ -2219,18 +2221,27 @@ class WatchdogForegroundService : Service() {
                 if (isAutoRejoin || forceStopBeforeLaunch || needsMoveFromMain) {
                     RootHelper.forceStopAndWait(pkg, maxWaitMs = 2000L)
                 }
-                // Expand any leftover App Cloner floating-window XML bounds without re-stopping or re-scanning clones without XML
+                // Expand any leftover App Cloner floating-window XML bounds and turn off existing floating flags
                 RootHelper.applyAppClonerFloatingBounds(
                     context = applicationContext,
                     packageName = pkg,
                     bounds = Rect(0, 0, vdRes.width, vdRes.height),
                     stopFirst = false,
-                    allowNegativeCache = true
+                    allowNegativeCache = true,
+                    disableFloatingIfPossible = true
                 ).onSuccess { xmlPath ->
                     WatchdogRuntimeHub.addLog(
                         pkg,
-                        "ขยายเต็มจอ D$targetVirtualDisplayId [0,0,${vdRes.width},${vdRes.height}] -> ${xmlPath.substringAfterLast('/')}"
+                        "ปิด Floating/ขยายเต็มจอ D$targetVirtualDisplayId [0,0,${vdRes.width},${vdRes.height}] -> ${xmlPath.substringAfterLast('/')}"
                     )
+                }.onFailure { err ->
+                    if (!isAutoRejoin) {
+                        WatchdogRuntimeHub.addLog(
+                            pkg,
+                            "ปรับไฟล์ Floating App Cloner ไม่ได้: ${err.message}",
+                            isError = false
+                        )
+                    }
                 }
                 if (settings.autoLowGraphics || settings.autoMuteAudio) {
                     RootHelper.applyRobloxLowGraphicsAndMute(

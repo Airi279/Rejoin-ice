@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,44 +25,42 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CloneStatus
-import com.example.data.KeyRequest
 import com.example.data.VaultAccountEntry
 import com.example.data.VaultCategory
 import com.example.data.WatchdogSettings
@@ -84,6 +80,7 @@ import com.example.ui.theme.CyanSecondary
 import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.OnAccentDark
+import com.example.ui.theme.SurfaceSlate
 import com.example.ui.theme.SurfaceSlateHigh
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -100,7 +97,6 @@ fun MasterDashboardScreen(
     settings: WatchdogSettings,
     workers: List<WorkerStatusSnapshot>,
     vaultEntries: List<VaultAccountEntry>,
-    keyRequests: List<KeyRequest> = emptyList(),
     syncStatusText: String,
     nowMs: Long,
     isBusy: Boolean,
@@ -109,17 +105,16 @@ fun MasterDashboardScreen(
     onDeployAllFreeSlots: () -> Unit,
     onDeployEntry: (VaultAccountEntry, String?) -> Unit,
     onRemoteLogoutSlot: (String, String, String) -> Unit,
+    onRemoteLogoutAll: (String, String) -> Unit = { _, _ -> },
     onRemoteStartAll: (String, String) -> Unit,
     onRemoteStopAll: (String, String) -> Unit,
+    onDeleteWorker: (String, String) -> Unit = { _, _ -> },
     onFulfillWorkerRequest: (WorkerStatusSnapshot) -> Unit,
-    onSendKeyReply: (KeyRequest, String) -> Unit = { _, _ -> },
-    onDismissKeyRequest: (KeyRequest) -> Unit = {},
     onAutoSendChange: (Boolean) -> Unit,
     onGoToSettings: () -> Unit,
     onGoToVault: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val farmingEntries = remember(vaultEntries) {
         vaultEntries.filter { it.category == VaultCategory.FARMING }
     }
@@ -129,11 +124,70 @@ fun MasterDashboardScreen(
     val verifyEntries = remember(vaultEntries) {
         vaultEntries.filter { it.category == VaultCategory.NEED_VERIFY }
     }
-    val totalActiveSlots = remember(workers, farmingEntries) {
-        val workerActive = workers.sumOf { it.activeSlots }
-        if (workers.isNotEmpty()) workerActive else farmingEntries.size
+    val invalidEntries = remember(vaultEntries) {
+        vaultEntries.filter { it.category == VaultCategory.INVALID }
     }
-    val totalFreeSlots = remember(workers) { workers.sumOf { it.freeSlots } }
+    val onlineWorkers = remember(workers, nowMs) {
+        workers.filter { (nowMs - it.updatedAtMs) < 5 * 60_000L }
+    }
+    val offlineWorkers = remember(workers, nowMs) {
+        workers.filterNot { (nowMs - it.updatedAtMs) < 5 * 60_000L }
+    }
+    val totalActiveSlots = remember(onlineWorkers, farmingEntries) {
+        val workerActive = onlineWorkers.sumOf { it.activeSlots }
+        if (onlineWorkers.isNotEmpty()) workerActive else farmingEntries.size
+    }
+    val totalFreeSlots = remember(onlineWorkers) { onlineWorkers.sumOf { it.freeSlots } }
+    var pendingLogoutAllTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var overrideAllRunning by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(totalActiveSlots) {
+        if (overrideAllRunning != null && (totalActiveSlots > 0) == overrideAllRunning) {
+            overrideAllRunning = null
+        }
+    }
+    val isAllRunning = overrideAllRunning ?: (totalActiveSlots > 0)
+
+    pendingLogoutAllTarget?.let { (targetId, targetLabel) ->
+        AlertDialog(
+            onDismissRequest = { pendingLogoutAllTarget = null },
+            containerColor = SurfaceSlate,
+            title = {
+                Text(
+                    text = "ยืนยันออกจากระบบทั้งหมด",
+                    color = TextPrimary,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = "ล้างคุกกี้และปิดทุกจอใน $targetLabel พร้อมย้ายไอดีที่กำลังใช้อยู่กลับหมวด 'พร้อมใช้งาน' และคืนจอว่างทั้งหมด?",
+                    color = TextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                FilledTonalButton(
+                    onClick = {
+                        pendingLogoutAllTarget = null
+                        if (targetId == "ANY") overrideAllRunning = false
+                        onRemoteLogoutAll(targetId, targetLabel)
+                    },
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = CrimsonContainer,
+                        contentColor = CrimsonError
+                    )
+                ) {
+                    Text("ยืนยันออกทั้งหมด", maxLines = 1)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLogoutAllTarget = null }) {
+                    Text("ยกเลิก", color = TextSecondary)
+                }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = modifier
@@ -204,7 +258,12 @@ fun MasterDashboardScreen(
                                 color = EmeraldPrimary
                             )
                             Text(
-                                text = "จอว่างทั้งหมด $totalFreeSlots จอ • ออนไลน์ ${workers.count { nowMs - it.updatedAtMs < 45_000L }}/${workers.size} เครื่อง",
+                                text = buildString {
+                                    append("จอว่างออนไลน์ $totalFreeSlots จอ • ออนไลน์ ${onlineWorkers.size} เครื่อง")
+                                    if (offlineWorkers.isNotEmpty()) {
+                                        append(" (เก่า/ออฟไลน์ ${offlineWorkers.size})")
+                                    }
+                                },
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = CyanSecondary,
                                 maxLines = 1,
@@ -233,31 +292,50 @@ fun MasterDashboardScreen(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onGoToVault),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        MasterMetricPill(
-                            label = "จอว่าง",
-                            value = "$totalFreeSlots",
-                            accent = CyanSecondary,
-                            bg = CyanContainer,
-                            modifier = Modifier.weight(1f)
+                        Text(
+                            text = "สถานะคุกกี้ (รวม ${vaultEntries.size} ใบ)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = TextSecondary
                         )
-                        MasterMetricPill(
-                            label = "พร้อมใช้",
-                            value = "${readyEntries.size}",
-                            accent = EmeraldPrimary,
-                            bg = EmeraldContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MasterMetricPill(
-                            label = "ติดยืนยัน",
-                            value = "${verifyEntries.size}",
-                            accent = AmberWarning,
-                            bg = AmberContainer,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MasterMetricPill(
+                                label = "พร้อมส่ง",
+                                value = "${readyEntries.size}",
+                                accent = EmeraldPrimary,
+                                bg = EmeraldContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MasterMetricPill(
+                                label = "ใช้อยู่",
+                                value = "${farmingEntries.size}",
+                                accent = CyanSecondary,
+                                bg = CyanContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MasterMetricPill(
+                                label = "ติดยืนยัน",
+                                value = "${verifyEntries.size}",
+                                accent = AmberWarning,
+                                bg = AmberContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MasterMetricPill(
+                                label = "เสีย",
+                                value = "${invalidEntries.size}",
+                                accent = CrimsonError,
+                                bg = CrimsonContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
 
                     // Primary Action: Deploy All Free Slots
@@ -335,45 +413,65 @@ fun MasterDashboardScreen(
                         }
                     }
 
-                    // Remote Start / Stop All Cloud Clones
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Remote Start / Stop toggle button (green "เปิดทุกจอ" -> red "ปิดทุกจอ")
+                    FilledTonalButton(
+                        onClick = {
+                            if (isAllRunning) {
+                                overrideAllRunning = false
+                                onRemoteStopAll("ANY", "ทุกเครื่องคลาวด์")
+                            } else {
+                                overrideAllRunning = true
+                                onRemoteStartAll("ANY", "ทุกเครื่องคลาวด์")
+                            }
+                        },
+                        enabled = settings.isSyncConfigured && !isBusy,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = if (isAllRunning) CrimsonContainer else EmeraldContainer,
+                            contentColor = if (isAllRunning) CrimsonError else EmeraldPrimary
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            (if (isAllRunning) CrimsonError else EmeraldPrimary).copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("master_toggle_all_button")
                     ) {
-                        FilledTonalButton(
-                            onClick = { onRemoteStartAll("ANY", "ทุกเครื่องคลาวด์") },
-                            enabled = settings.isSyncConfigured && !isBusy,
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = EmeraldContainer,
-                                contentColor = EmeraldPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("master_start_all_button")
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Start ทุกจอ", maxLines = 1)
-                        }
-                        FilledTonalButton(
-                            onClick = { onRemoteStopAll("ANY", "ทุกเครื่องคลาวด์") },
-                            enabled = settings.isSyncConfigured && !isBusy,
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = CrimsonContainer,
-                                contentColor = CrimsonError
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("master_stop_all_button")
-                        ) {
-                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Stop ทุกจอ", maxLines = 1)
-                        }
+                        Icon(
+                            imageVector = if (isAllRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isAllRunning) "ปิดทุกจอ" else "เปิดทุกจอ",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+
+                    FilledTonalButton(
+                        onClick = { pendingLogoutAllTarget = "ANY" to "ทุกเครื่องคลาวด์" },
+                        enabled = settings.isSyncConfigured && !isBusy,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = CrimsonContainer.copy(alpha = 0.85f),
+                            contentColor = CrimsonError
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("master_logout_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("ออกจากระบบทั้งหมด", maxLines = 1)
                     }
 
                     if (readyEntries.isNotEmpty()) {
@@ -399,59 +497,6 @@ fun MasterDashboardScreen(
             }
         }
 
-        // Incoming Delta Key Relay Requests from Cloud Workers
-        if (keyRequests.isNotEmpty()) {
-            item(key = "key_requests_section") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 600.dp)
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                ) {
-                    SundaeCard(borderColor = AmberWarning.copy(alpha = 0.55f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Key,
-                                contentDescription = null,
-                                tint = AmberWarning,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "คำขอคีย์ตัวรัน (${keyRequests.size})",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = AmberWarning
-                            )
-                        }
-                        Text(
-                            text = "เปิดลิงก์ไปรับคีย์จากเครื่องนี้ แล้ววางคีย์ส่งกลับให้เครื่องคลาวด์เขียนลงไฟล์ license / delta_key เองอัตโนมัติ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                        keyRequests.forEach { req ->
-                            KeyRequestItemCard(
-                                request = req,
-                                isBusy = isBusy,
-                                onOpenLink = { url ->
-                                    runCatching {
-                                        val uri = Uri.parse(url)
-                                        val scheme = uri.scheme?.lowercase()
-                                        if (scheme == "http" || scheme == "https") {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                                        }
-                                    }
-                                },
-                                onSendReply = { keyValue -> onSendKeyReply(req, keyValue) },
-                                onDismiss = { onDismissKeyRequest(req) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         // Cloud Workers Section
         item(key = "workers_title") {
             Box(
@@ -461,7 +506,11 @@ fun MasterDashboardScreen(
                     .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 4.dp)
             ) {
                 Text(
-                    text = "เครื่องคลาวด์โฟน (${workers.size})",
+                    text = if (offlineWorkers.isNotEmpty()) {
+                        "เครื่องคลาวด์โฟน (${onlineWorkers.size} ออนไลน์ • ${offlineWorkers.size} เก่า/ออฟไลน์)"
+                    } else {
+                        "เครื่องคลาวด์โฟน (${onlineWorkers.size} ออนไลน์)"
+                    },
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = TextPrimary
                 )
@@ -510,67 +559,14 @@ fun MasterDashboardScreen(
                         onFulfillRequest = { onFulfillWorkerRequest(worker) },
                         onStartWorker = { onRemoteStartAll(worker.deviceId, worker.deviceName) },
                         onStopWorker = { onRemoteStopAll(worker.deviceId, worker.deviceName) },
+                        onDeleteWorker = { onDeleteWorker(worker.deviceId, worker.deviceName) },
                         onRemoteLogoutSlot = { slot ->
                             onRemoteLogoutSlot(worker.deviceId, slot.packageName, slot.entryId)
+                        },
+                        onRemoteLogoutAll = {
+                            pendingLogoutAllTarget = worker.deviceId to worker.deviceName
                         }
                     )
-                }
-            }
-        }
-
-        // Ready Stock Quick Deploy list
-        if (readyEntries.isNotEmpty()) {
-            item(key = "ready_title") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 600.dp)
-                        .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp)
-                ) {
-                    Text(
-                        text = "สต็อกพร้อมส่งเข้าฟาร์ม (${readyEntries.size})",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary
-                    )
-                }
-            }
-            items(readyEntries.take(8), key = { "ready_${it.id}" }) { entry ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 600.dp)
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                ) {
-                    SundaeCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = entry.displayName(),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (entry.password.isNotBlank()) "พร้อมส่ง (id:pass:cookie)" else "พร้อมส่ง (cookie)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CyanSecondary
-                                )
-                            }
-                            CaramelPillButton(
-                                text = "Deploy",
-                                icon = Icons.Rounded.RocketLaunch,
-                                onClick = { onDeployEntry(entry, null) },
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("master_deploy_${entry.id}")
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -620,10 +616,19 @@ private fun CloudWorkerCard(
     onFulfillRequest: () -> Unit,
     onStartWorker: () -> Unit,
     onStopWorker: () -> Unit,
-    onRemoteLogoutSlot: (WorkerSlotState) -> Unit
+    onDeleteWorker: () -> Unit,
+    onRemoteLogoutSlot: (WorkerSlotState) -> Unit,
+    onRemoteLogoutAll: () -> Unit = {}
 ) {
-    val isOnline = (nowMs - worker.updatedAtMs) < 45_000L
+    val isOnline = (nowMs - worker.updatedAtMs) < 5 * 60_000L
     val dotColor = if (isOnline) EmeraldPrimary else CrimsonError
+    var overrideWorkerRunning by rememberSaveable(worker.deviceId) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(worker.activeSlots) {
+        if (overrideWorkerRunning != null && (worker.activeSlots > 0) == overrideWorkerRunning) {
+            overrideWorkerRunning = null
+        }
+    }
+    val isWorkerRunning = overrideWorkerRunning ?: (worker.activeSlots > 0)
 
     SundaeCard(borderColor = dotColor.copy(alpha = 0.35f)) {
         Row(
@@ -639,7 +644,7 @@ private fun CloudWorkerCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = worker.deviceName,
+                    text = if (isOnline) worker.deviceName else "${worker.deviceName} • ออฟไลน์",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = TextPrimary,
                     maxLines = 1,
@@ -649,16 +654,30 @@ private fun CloudWorkerCard(
                     text = buildString {
                         append("ว่าง ${worker.freeSlots} จอ • รัน ${worker.activeSlots}/${worker.totalSlots}")
                         if (worker.requestedSlots > 0) append(" • ขอคุกกี้ ${worker.requestedSlots} ใบ")
+                        if (!isOnline) append(" • ID: ${worker.deviceId.takeLast(6)}")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = when {
+                        !isOnline -> TextMuted
                         worker.requestedSlots > 0 -> AmberWarning
                         worker.freeSlots > 0 -> CyanSecondary
                         else -> TextSecondary
                     }
                 )
             }
-            if (worker.freeSlots > 0 && canDeploy) {
+            if (!isOnline) {
+                IconButton(
+                    onClick = onDeleteWorker,
+                    enabled = !isBusy,
+                    modifier = Modifier.testTag("master_delete_${worker.deviceId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "ลบรายการเครื่องเก่า",
+                        tint = CrimsonError
+                    )
+                }
+            } else if (worker.freeSlots > 0 && canDeploy) {
                 CaramelPillButton(
                     text = if (worker.requestedSlots > 0) "ส่ง ${worker.requestedSlots} ใบ" else "ส่งเข้า",
                     icon = Icons.Rounded.RocketLaunch,
@@ -668,45 +687,43 @@ private fun CloudWorkerCard(
             }
         }
 
-        // Per-worker remote Start / Stop controls
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Per-worker remote Start / Stop toggle button (green "เปิด" -> red "ปิด")
+        FilledTonalButton(
+            onClick = {
+                if (isWorkerRunning) {
+                    overrideWorkerRunning = false
+                    onStopWorker()
+                } else {
+                    overrideWorkerRunning = true
+                    onStartWorker()
+                }
+            },
+            enabled = !isBusy,
+            shape = RoundedCornerShape(50),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = if (isWorkerRunning) CrimsonContainer else EmeraldContainer,
+                contentColor = if (isWorkerRunning) CrimsonError else EmeraldPrimary
+            ),
+            border = BorderStroke(
+                1.dp,
+                (if (isWorkerRunning) CrimsonError else EmeraldPrimary).copy(alpha = 0.45f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("master_toggle_${worker.deviceId}")
         ) {
-            FilledTonalButton(
-                onClick = onStartWorker,
-                enabled = !isBusy,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = EmeraldContainer,
-                    contentColor = EmeraldPrimary
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("master_start_${worker.deviceId}")
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Start", maxLines = 1)
-            }
-            FilledTonalButton(
-                onClick = onStopWorker,
-                enabled = !isBusy,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = CrimsonContainer,
-                    contentColor = CrimsonError
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("master_stop_${worker.deviceId}")
-            ) {
-                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Stop", maxLines = 1)
-            }
+            Icon(
+                imageVector = if (isWorkerRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (isWorkerRunning) "ปิด" else "เปิด",
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
 
         if (worker.slotStatuses.isNotEmpty()) {
@@ -719,7 +736,6 @@ private fun CloudWorkerCard(
                 worker.slotStatuses.forEach { slot ->
                     val (label, color, bg) = when (slot.status) {
                         CloneStatus.IN_GAME.name -> Triple("ฟาร์ม", EmeraldPrimary, EmeraldContainer)
-                        CloneStatus.KEY_REQUIRED.name -> Triple("ติดคีย์", AmberWarning, AmberContainer)
                         CloneStatus.WAITING.name -> Triple("กำลังเปิด", AmberWarning, AmberContainer)
                         CloneStatus.NEED_VERIFY.name -> Triple("ติดยืนยัน", CrimsonError, CrimsonContainer)
                         else -> Triple("ว่าง", TextMuted, BgObsidian.copy(alpha = 0.55f))
@@ -752,51 +768,85 @@ private fun CloudWorkerCard(
             // Remote Logout buttons for active slots
             val activeSlots = worker.slotStatuses.filter {
                 it.status == CloneStatus.IN_GAME.name ||
-                    it.status == CloneStatus.KEY_REQUIRED.name ||
                     it.status == CloneStatus.WAITING.name
             }
             if (activeSlots.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     activeSlots.forEach { slot ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(BgObsidian.copy(alpha = 0.45f))
-                                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "${slot.username.ifBlank { slot.packageName.substringAfterLast('.') }} • " +
-                                    if (slot.status == CloneStatus.KEY_REQUIRED.name) "ติดคีย์ตัวรัน" else "กำลังรัน",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (slot.status == CloneStatus.KEY_REQUIRED.name) AmberWarning else TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            FilledTonalButton(
-                                onClick = { onRemoteLogoutSlot(slot) },
-                                shape = RoundedCornerShape(50),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = CrimsonContainer,
-                                    contentColor = CrimsonError
-                                ),
+                        key(slot.packageName, slot.entryId) {
+                            var isSendingLogout by remember { mutableStateOf(false) }
+                            LaunchedEffect(isSendingLogout) {
+                                if (isSendingLogout) {
+                                    kotlinx.coroutines.delay(4_000L)
+                                    isSendingLogout = false
+                                }
+                            }
+                            Row(
                                 modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("master_logout_${worker.deviceId}_${slot.packageName}")
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(BgObsidian.copy(alpha = 0.45f))
+                                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
+                                Text(
+                                    text = "${slot.username.ifBlank { slot.packageName.substringAfterLast('.') }} • กำลังรัน",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("สั่งออก", maxLines = 1)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (!isSendingLogout) {
+                                            isSendingLogout = true
+                                            onRemoteLogoutSlot(slot)
+                                        }
+                                    },
+                                    enabled = !isSendingLogout,
+                                    shape = RoundedCornerShape(50),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = CrimsonContainer,
+                                        contentColor = CrimsonError
+                                    ),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("master_logout_${worker.deviceId}_${slot.packageName}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (isSendingLogout) "กำลังออก..." else "สั่งออก", maxLines = 1)
+                                }
                             }
                         }
+                    }
+                    FilledTonalButton(
+                        onClick = onRemoteLogoutAll,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = CrimsonContainer.copy(alpha = 0.85f),
+                            contentColor = CrimsonError
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("master_logout_all_${worker.deviceId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("ออกจากระบบทั้งหมด (${activeSlots.size} จอ)", maxLines = 1)
                     }
                 }
             }
@@ -804,131 +854,3 @@ private fun CloudWorkerCard(
     }
 }
 
-@Composable
-private fun KeyRequestItemCard(
-    request: KeyRequest,
-    isBusy: Boolean,
-    onOpenLink: (String) -> Unit,
-    onSendReply: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var keyDraft by remember(request.id) { mutableStateOf("") }
-    val isSent = request.keyStatus == KeyRequest.STATUS_KEY_SENT
-    val shortPath = request.keyFilePath.substringAfter("/files/", missingDelimiterValue = request.keyFilePath)
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = BgObsidian.copy(alpha = 0.6f),
-        border = BorderStroke(
-            1.dp,
-            if (isSent) EmeraldPrimary.copy(alpha = 0.45f) else AmberWarning.copy(alpha = 0.4f)
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "${request.deviceName} • ${request.displayLabel.ifBlank { request.packageName }}",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (shortPath.isNotBlank()) "ไฟล์: $shortPath" else request.packageName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "ปิดคำขอ",
-                        tint = TextMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            if (request.keyLink.isNotBlank()) {
-                FilledTonalButton(
-                    onClick = { onOpenLink(request.keyLink) },
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = CyanContainer,
-                        contentColor = CyanSecondary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                ) {
-                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("เปิดลิงก์รับคีย์", maxLines = 1)
-                }
-            } else {
-                Text(
-                    text = "ยังไม่มีลิงก์ — กด 'ส่งลิงก์คีย์ให้ Master' บนจอเครื่องรอง หรือวางคีย์ที่ได้ด้านล่างเลย",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AmberWarning
-                )
-            }
-
-            if (isSent) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = EmeraldContainer,
-                    border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "✓ ส่งคีย์กลับไปแล้ว รอเครื่องคลาวด์เขียนลงไฟล์และเปิดจอใหม่",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = EmeraldPrimary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                    )
-                }
-            } else {
-                OutlinedTextField(
-                    value = keyDraft,
-                    onValueChange = { keyDraft = it },
-                    placeholder = { Text("วางคีย์ Delta ที่นี่...", color = TextMuted) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CaramelLight,
-                        unfocusedBorderColor = WaffleBorder.copy(alpha = 0.4f),
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        focusedContainerColor = BgObsidian,
-                        unfocusedContainerColor = BgObsidian
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                CaramelPillButton(
-                    text = "ส่งคีย์กลับไปใส่ให้",
-                    icon = Icons.AutoMirrored.Rounded.Send,
-                    enabled = !isBusy && keyDraft.trim().length >= 4,
-                    onClick = { onSendReply(keyDraft) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .testTag("master_send_key_${request.id}")
-                )
-            }
-        }
-    }
-}

@@ -185,7 +185,8 @@ object RootHelper {
         val cmd = listOf(
             "settings put global enable_freeform_support 0",
             "settings put global force_resizable_activities 0",
-            "settings put global enable_non_resizable_multi_window 0"
+            "settings put global enable_non_resizable_multi_window 0",
+            "settings put global force_desktop_mode_on_external_displays 0"
         ).joinToString("; ")
         return runSuCommand(cmd, timeoutSec = 6L).exitCode == 0
     }

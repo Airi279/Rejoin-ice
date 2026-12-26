@@ -46,6 +46,8 @@ object VirtualDisplayManager {
     @Volatile
     private var lastPingReply: String = ""
 
+    private val lastCropRects = java.util.concurrent.ConcurrentHashMap<String, IntArray>()
+
     private fun getOrCreateToken(context: Context?): String {
         authToken.takeIf { it.isNotEmpty() }?.let { return it }
         if (context != null) {
@@ -312,11 +314,13 @@ object VirtualDisplayManager {
 
     suspend fun destroyDisplay(packageName: String) = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
+        lastCropRects.remove(key)
         sendLine("DESTROY $key")
         Unit
     }
 
     suspend fun destroyAllDisplays() = withContext(Dispatchers.IO) {
+        lastCropRects.clear()
         sendLine("DESTROY_ALL")
         sendLine("SHUTDOWN")
         Unit
@@ -335,8 +339,22 @@ object VirtualDisplayManager {
                 out.flush()
                 val header = readLineAscii(input) ?: return@withContext null
                 if (!header.startsWith("FRAME ")) return@withContext null
-                val len = header.removePrefix("FRAME ").trim().toIntOrNull() ?: return@withContext null
+                val headerParts = header.trim().split(' ')
+                val len = headerParts.getOrNull(1)?.toIntOrNull() ?: return@withContext null
                 if (len <= 0 || len > 5 * 1024 * 1024) return@withContext null
+                if (headerParts.size >= 6) {
+                    val cl = headerParts[2].toIntOrNull()
+                    val ct = headerParts[3].toIntOrNull()
+                    val cr = headerParts[4].toIntOrNull()
+                    val cb = headerParts[5].toIntOrNull()
+                    if (cl != null && ct != null && cr != null && cb != null && cl >= 0 && ct >= 0 && cr > cl && cb > ct) {
+                        lastCropRects[key] = intArrayOf(cl, ct, cr, cb)
+                    } else {
+                        lastCropRects.remove(key)
+                    }
+                } else {
+                    lastCropRects.remove(key)
+                }
                 val bytes = ByteArray(len)
                 input.readFully(bytes)
                 BitmapFactory.decodeByteArray(bytes, 0, len)
@@ -356,8 +374,11 @@ object VirtualDisplayManager {
         height: Int = DEFAULT_HEIGHT
     ): Boolean = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
-        val x = (normX.coerceIn(0f, 1f) * width)
-        val y = (normY.coerceIn(0f, 1f) * height)
+        val crop = lastCropRects[key]
+        val nx = normX.coerceIn(0f, 1f)
+        val ny = normY.coerceIn(0f, 1f)
+        val x = if (crop != null && crop.size == 4) crop[0] + nx * (crop[2] - crop[0]) else nx * width
+        val y = if (crop != null && crop.size == 4) crop[1] + ny * (crop[3] - crop[1]) else ny * height
         val reply = sendLine("TOUCH $key $action $x $y $downTimeMs")
         reply == "OK" || reply == "FALLBACK"
     }
@@ -387,10 +408,15 @@ object VirtualDisplayManager {
         height: Int = DEFAULT_HEIGHT
     ): Boolean = withContext(Dispatchers.IO) {
         val key = sanitizeKey(packageName)
-        val x1 = (normX1.coerceIn(0f, 1f) * width).toInt()
-        val y1 = (normY1.coerceIn(0f, 1f) * height).toInt()
-        val x2 = (normX2.coerceIn(0f, 1f) * width).toInt()
-        val y2 = (normY2.coerceIn(0f, 1f) * height).toInt()
+        val crop = lastCropRects[key]
+        val nx1 = normX1.coerceIn(0f, 1f)
+        val ny1 = normY1.coerceIn(0f, 1f)
+        val nx2 = normX2.coerceIn(0f, 1f)
+        val ny2 = normY2.coerceIn(0f, 1f)
+        val x1 = (if (crop != null && crop.size == 4) crop[0] + nx1 * (crop[2] - crop[0]) else nx1 * width).toInt()
+        val y1 = (if (crop != null && crop.size == 4) crop[1] + ny1 * (crop[3] - crop[1]) else ny1 * height).toInt()
+        val x2 = (if (crop != null && crop.size == 4) crop[0] + nx2 * (crop[2] - crop[0]) else nx2 * width).toInt()
+        val y2 = (if (crop != null && crop.size == 4) crop[1] + ny2 * (crop[3] - crop[1]) else ny2 * height).toInt()
         sendLine("SWIPE $key $x1 $y1 $x2 $y2 $durationMs")?.startsWith("OK") == true
     }
 

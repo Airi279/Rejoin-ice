@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference
 object RootVirtualDisplayDaemon {
 
     const val DEFAULT_PORT = 18082
-    const val PROTOCOL_VERSION = "v10"
+    const val PROTOCOL_VERSION = "v11"
     private const val SYSTEM_UID = 1000
     private const val SHELL_UID = 2000
     private val uidLock = Any()
@@ -60,6 +60,11 @@ object RootVirtualDisplayDaemon {
 
     private val running = AtomicBoolean(true)
     private val sessions = ConcurrentHashMap<String, DisplaySession>()
+    // Cached game-window crop rects from `dumpsys window windows` (shared across displays, 3s TTL)
+    private val cropRefreshLock = Any()
+    @Volatile
+    private var lastCropRefreshMs: Long = 0L
+    private val cropRectByDisplay = ConcurrentHashMap<Int, IntArray>()
     // Lock order when nested: always createLock -> uidLock
     private val createLock = Any()
     private val workerIdx = AtomicInteger(1)
@@ -84,6 +89,7 @@ object RootVirtualDisplayDaemon {
         val releaseFn: () -> Unit
     ) {
         val lastJpeg = AtomicReference<ByteArray?>(null)
+        val lastFrameCrop = AtomicReference<IntArray?>(null)
         val lastFrameMs = AtomicReference(0L)
         private val captureLock = Any()
 
@@ -103,13 +109,13 @@ object RootVirtualDisplayDaemon {
             }
         }
 
-        fun captureLatestJpeg(quality: Int = 65): ByteArray? = synchronized(captureLock) {
+        fun captureLatestJpegWithCrop(quality: Int = 65): Pair<ByteArray, IntArray>? = synchronized(captureLock) {
             var img: Image? = null
             try {
                 // On-demand capture only: avoids compressing 30-60 unused frames/sec per display
                 img = imageReader.acquireLatestImage()
                 if (img != null) {
-                    val plane = img.planes.firstOrNull() ?: return@synchronized lastJpeg.get()
+                    val plane = img.planes.firstOrNull() ?: return@synchronized cachedFrameWithCrop()
                     val buffer = plane.buffer
                     buffer.rewind()
                     val imgW = img.width.coerceAtLeast(1)
@@ -117,10 +123,10 @@ object RootVirtualDisplayDaemon {
                     val pixelStride = plane.pixelStride
                     val rowStride = plane.rowStride
                     if (pixelStride <= 0 || rowStride <= 0) {
-                        return@synchronized lastJpeg.get()
+                        return@synchronized cachedFrameWithCrop()
                     }
                     val minRequired = rowStride * (imgH - 1) + pixelStride * imgW
-                    val finalBmp = if (pixelStride == 4 && buffer.remaining() >= rowStride * imgH) {
+                    var finalBmp = if (pixelStride == 4 && buffer.remaining() >= rowStride * imgH) {
                         val rowPadding = (rowStride - pixelStride * imgW).coerceAtLeast(0)
                         val paddedWidth = imgW + (rowPadding / pixelStride)
                         val rawBmp = Bitmap.createBitmap(paddedWidth, imgH, Bitmap.Config.ARGB_8888)
@@ -156,15 +162,38 @@ object RootVirtualDisplayDaemon {
                         bmp.setPixels(pixels, 0, imgW, 0, 0, imgW, imgH)
                         bmp
                     } else {
-                        return@synchronized lastJpeg.get()
+                        return@synchronized cachedFrameWithCrop()
+                    }
+                    // Refresh cached visible game-window bounds at most once every 3s across all displays
+                    refreshWindowCropsIfNeeded()
+                    val appliedCrop = intArrayOf(0, 0, imgW, imgH)
+                    val targetCrop = cropRectByDisplay[displayId]
+                    if (targetCrop != null && targetCrop.size == 4) {
+                        val cl = targetCrop[0].coerceIn(0, imgW - 1)
+                        val ct = targetCrop[1].coerceIn(0, imgH - 1)
+                        val cr = targetCrop[2].coerceIn(cl + 1, imgW)
+                        val cb = targetCrop[3].coerceIn(ct + 1, imgH)
+                        val cw = cr - cl
+                        val ch = cb - ct
+                        val coversAlmostAll = cw * ch >= (imgW * imgH * 96L / 100L)
+                        if (cw >= 40 && ch >= 24 && !coversAlmostAll) {
+                            val croppedBmp = Bitmap.createBitmap(finalBmp, cl, ct, cw, ch)
+                            finalBmp.recycle()
+                            finalBmp = croppedBmp
+                            appliedCrop[0] = cl
+                            appliedCrop[1] = ct
+                            appliedCrop[2] = cr
+                            appliedCrop[3] = cb
+                        }
                     }
                     val baos = ByteArrayOutputStream(32 * 1024)
                     finalBmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 90), baos)
                     finalBmp.recycle()
                     val bytes = baos.toByteArray()
                     lastJpeg.set(bytes)
+                    lastFrameCrop.set(appliedCrop)
                     lastFrameMs.set(System.currentTimeMillis())
-                    return bytes
+                    return bytes to appliedCrop
                 }
             } catch (_: Throwable) {
                 // Fall back to last cached frame below
@@ -174,12 +203,20 @@ object RootVirtualDisplayDaemon {
                 } catch (_: Throwable) {
                 }
             }
-            return@synchronized lastJpeg.get()
+            return@synchronized cachedFrameWithCrop()
+        }
+
+        private fun cachedFrameWithCrop(): Pair<ByteArray, IntArray>? {
+            val bytes = lastJpeg.get() ?: return null
+            val crop = lastFrameCrop.get() ?: intArrayOf(0, 0, width, height)
+            return bytes to crop
         }
 
         fun close() {
             lastJpeg.set(null)
+            lastFrameCrop.set(null)
             lastFrameMs.set(0L)
+            cropRectByDisplay.remove(displayId)
             try {
                 releaseFn()
             } catch (_: Throwable) {
@@ -343,12 +380,13 @@ object RootVirtualDisplayDaemon {
                         writeLine(output, "ERR no_session")
                         return
                     }
-                    val jpeg = session.captureLatestJpeg(quality)
-                    if (jpeg == null || jpeg.isEmpty()) {
+                    val pair = session.captureLatestJpegWithCrop(quality)
+                    if (pair == null || pair.first.isEmpty()) {
                         writeLine(output, "EMPTY")
                         return
                     }
-                    writeLine(output, "FRAME ${jpeg.size}")
+                    val (jpeg, crop) = pair
+                    writeLine(output, "FRAME ${jpeg.size} ${crop[0]} ${crop[1]} ${crop[2]} ${crop[3]}")
                     output.write(jpeg)
                     output.flush()
                 }
@@ -940,6 +978,169 @@ object RootVirtualDisplayDaemon {
         }
     } catch (_: Throwable) {
         false
+    }
+
+    private val WIN_HEADER_REGEX = Regex("""\bWindow\{[^\s}]+\s+u\d+\s+([^\s}:]+)\}""")
+    private val WIN_DISPLAY_REGEX = Regex("""\bmDisplayId=(\d+)""")
+    private val WIN_FRAME_REGEX = Regex("""(?<!\w)(?:mFrame|frame)=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
+    private val WIN_CONTENT_REGEX = Regex("""(?<!\w)content=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
+    private val WIN_BOUNDS_REGEX = Regex("""\bmBounds=Rect\((-?\d+),\s*(-?\d+)\s*-\s*(-?\d+),\s*(-?\d+)\)""")
+    private val WIN_KEY_SANITIZE_REGEX = Regex("""[^A-Za-z0-9._-]""")
+    private val WIN_IGNORE_TOKENS = listOf(
+        "StatusBar", "NavigationBar", "Wallpaper", "InputMethod",
+        "EdgeBack", "Toast", "Recents", "Launcher", "DecorCaption", "Splash", "Starting"
+    )
+
+    private fun refreshWindowCropsIfNeeded() {
+        val now = System.currentTimeMillis()
+        if (now - lastCropRefreshMs < 3_000L) return
+        synchronized(cropRefreshLock) {
+            if (System.currentTimeMillis() - lastCropRefreshMs < 3_000L) return
+            lastCropRefreshMs = System.currentTimeMillis()
+            val activeSessions = sessions.values.toList()
+            if (activeSessions.isEmpty()) return
+            val byDisplay = activeSessions.associateBy { it.displayId }
+            val dump = readDumpsysWindowWindows() ?: return
+            val bestArea = HashMap<Int, Long>()
+            val bestRect = HashMap<Int, IntArray>()
+
+            var curDisplayId = -1
+            var curPkgKey = ""
+            var curIgnored = false
+            var curHidden = false
+            var curFrame: IntArray? = null
+            var curContent: IntArray? = null
+
+            fun flushWindow() {
+                if (curDisplayId <= 0 || curIgnored || curHidden) return
+                val session = byDisplay[curDisplayId] ?: return
+                if (curPkgKey.isEmpty() || curPkgKey != session.key) return
+                val frame = curFrame ?: return
+                val fw = frame[2] - frame[0]
+                val fh = frame[3] - frame[1]
+                if (fw < 40 || fh < 24) return
+                var chosen = frame
+                val content = curContent
+                if (content != null) {
+                    val cl = maxOf(content[0], frame[0])
+                    val ct = maxOf(content[1], frame[1])
+                    val cr = minOf(content[2], frame[2])
+                    val cb = minOf(content[3], frame[3])
+                    val cw = cr - cl
+                    val ch = cb - ct
+                    if (cw >= 40 && ch >= 24 && cw >= fw * 0.65f && ch >= fh * 0.5f) {
+                        chosen = intArrayOf(cl, ct, cr, cb)
+                    }
+                }
+                val l = chosen[0].coerceIn(0, session.width - 1)
+                val t = chosen[1].coerceIn(0, session.height - 1)
+                val r = chosen[2].coerceIn(l + 1, session.width)
+                val b = chosen[3].coerceIn(t + 1, session.height)
+                val area = (r - l).toLong() * (b - t).toLong()
+                if (area > (bestArea[curDisplayId] ?: 0L)) {
+                    bestArea[curDisplayId] = area
+                    bestRect[curDisplayId] = intArrayOf(l, t, r, b)
+                }
+            }
+
+            for (rawLine in dump.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.startsWith("Window #")) {
+                    flushWindow()
+                    curDisplayId = -1
+                    curPkgKey = ""
+                    curIgnored = WIN_IGNORE_TOKENS.any { trimmed.contains(it, ignoreCase = true) }
+                    curHidden = false
+                    curFrame = null
+                    curContent = null
+                    val token = WIN_HEADER_REGEX.find(trimmed)?.groupValues?.getOrNull(1).orEmpty()
+                    val pkg = token.substringBefore('/')
+                    if (pkg.isNotEmpty() && pkg.contains('.')) {
+                        curPkgKey = WIN_KEY_SANITIZE_REGEX.replace(pkg, "_")
+                    }
+                    continue
+                }
+                if (curIgnored) continue
+                if (curDisplayId <= 0) {
+                    WIN_DISPLAY_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+                        curDisplayId = it
+                    }
+                }
+                if (trimmed.contains("mHasSurface=false") ||
+                    trimmed.contains("mViewVisibility=0x4") ||
+                    trimmed.contains("mViewVisibility=0x8")
+                ) {
+                    curHidden = true
+                }
+                if (curFrame == null) {
+                    val m = WIN_FRAME_REGEX.find(trimmed) ?: WIN_BOUNDS_REGEX.find(trimmed)
+                    if (m != null) {
+                        val l = m.groupValues[1].toIntOrNull()
+                        val t = m.groupValues[2].toIntOrNull()
+                        val r = m.groupValues[3].toIntOrNull()
+                        val b = m.groupValues[4].toIntOrNull()
+                        if (l != null && t != null && r != null && b != null && r > l && b > t) {
+                            curFrame = intArrayOf(l, t, r, b)
+                        }
+                    }
+                }
+                if (curContent == null) {
+                    val mc = WIN_CONTENT_REGEX.find(trimmed)
+                    if (mc != null) {
+                        val l = mc.groupValues[1].toIntOrNull()
+                        val t = mc.groupValues[2].toIntOrNull()
+                        val r = mc.groupValues[3].toIntOrNull()
+                        val b = mc.groupValues[4].toIntOrNull()
+                        if (l != null && t != null && r != null && b != null && r > l && b > t) {
+                            curContent = intArrayOf(l, t, r, b)
+                        }
+                    }
+                }
+            }
+            flushWindow()
+
+            for (session in activeSessions) {
+                val rect = bestRect[session.displayId]
+                if (rect != null) {
+                    cropRectByDisplay[session.displayId] = rect
+                } else {
+                    cropRectByDisplay.remove(session.displayId)
+                }
+            }
+        }
+    }
+
+    private fun readDumpsysWindowWindows(): String? {
+        var proc: Process? = null
+        return try {
+            val p = ProcessBuilder("dumpsys", "window", "windows")
+                .redirectErrorStream(false)
+                .start()
+            proc = p
+            val out = StringBuilder(32 * 1024)
+            val readerThread = Thread {
+                runCatching {
+                    p.inputStream.bufferedReader(StandardCharsets.UTF_8).use { br ->
+                        var line: String?
+                        while (br.readLine().also { line = it } != null) {
+                            if (out.length < 512 * 1024) {
+                                out.append(line).append('\n')
+                            }
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val finished = p.waitFor(2L, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                p.destroyForcibly()
+                return null
+            }
+            readerThread.join(300L)
+            if (p.exitValue() == 0 && out.isNotEmpty()) out.toString() else null
+        } catch (_: Throwable) {
+            runCatching { proc?.destroyForcibly() }
+            null
+        }
     }
 
     private fun execInput(vararg args: String): Boolean {

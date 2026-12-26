@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference
 object RootVirtualDisplayDaemon {
 
     const val DEFAULT_PORT = 18082
-    const val PROTOCOL_VERSION = "v11"
+    const val PROTOCOL_VERSION = "v13"
     private const val SYSTEM_UID = 1000
     private const val SHELL_UID = 2000
     private val uidLock = Any()
@@ -463,6 +463,19 @@ object RootVirtualDisplayDaemon {
                     writeLine(output, "OK")
                 }
 
+                "FULLSCREEN" -> {
+                    val key = parts.getOrNull(1).orEmpty()
+                    val taskId = parts.getOrNull(2)?.toIntOrNull() ?: -1
+                    val session = sessions[key]
+                    if (session == null) {
+                        writeLine(output, "ERR no_session")
+                        return
+                    }
+                    configureDisplayNoDecorsFullscreen(session.displayId)
+                    val taskOk = if (taskId > 0) forceTaskFullscreenViaBinder(taskId) else true
+                    writeLine(output, if (taskOk) "OK" else "FALLBACK")
+                }
+
                 "SHUTDOWN" -> {
                     writeLine(output, "OK")
                     sessions.values.forEach { it.close() }
@@ -510,6 +523,7 @@ object RootVirtualDisplayDaemon {
                 releaseFn = {}
             )
             // No eager onImageAvailableListener: frames are pulled on-demand via FRAME to avoid 30-60 FPS JPEG churn
+            configureDisplayNoDecorsFullscreen(session.displayId)
             sessions[key] = session
             return "OK ${session.displayId}"
         }
@@ -569,6 +583,7 @@ object RootVirtualDisplayDaemon {
                             key, name, width, height, dpi, reader, surface, flags, callingPkg = "android"
                         )
                         if (direct != null && direct.displayId > 0) {
+                            configureDisplayNoDecorsFullscreen(direct.displayId)
                             sessions[key] = direct
                             return@withEffectiveUid "OK ${direct.displayId}"
                         }
@@ -588,6 +603,7 @@ object RootVirtualDisplayDaemon {
                             key, name, width, height, dpi, reader, surface, flags, callingPkg = "com.android.shell"
                         )
                         if (direct != null && direct.displayId > 0) {
+                            configureDisplayNoDecorsFullscreen(direct.displayId)
                             sessions[key] = direct
                             return@withEffectiveUid "OK ${direct.displayId}"
                         }
@@ -1139,6 +1155,79 @@ object RootVirtualDisplayDaemon {
             if (p.exitValue() == 0 && out.isNotEmpty()) out.toString() else null
         } catch (_: Throwable) {
             runCatching { proc?.destroyForcibly() }
+            null
+        }
+    }
+
+    private fun configureDisplayNoDecorsFullscreen(displayId: Int) {
+        if (displayId <= 0) return
+        runCatching {
+            val wm = resolveWindowManagerService() ?: return@runCatching
+            val cls = wm.javaClass
+            runCatching {
+                cls.getMethod("setShouldShowSystemDecors", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                    .invoke(wm, displayId, false)
+            }
+            runCatching {
+                cls.getMethod("setShouldShowIme", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                    .invoke(wm, displayId, false)
+            }
+            for (name in listOf("setWindowingMode", "setDisplayWindowingMode", "setForcedDisplayWindowingMode")) {
+                runCatching {
+                    cls.getMethod(name, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                        .invoke(wm, displayId, 1)
+                }
+            }
+        }
+    }
+
+    private fun forceTaskFullscreenViaBinder(taskId: Int): Boolean {
+        if (taskId <= 0) return false
+        val serviceCandidates = listOf(
+            "activity_task" to "android.app.IActivityTaskManager\$Stub",
+            "activity" to "android.app.IActivityManager\$Stub"
+        )
+        return try {
+            val sm = Class.forName("android.os.ServiceManager")
+            val getSvc = sm.getMethod("getService", String::class.java)
+            for ((svcName, stubName) in serviceCandidates) {
+                val binder = runCatching { getSvc.invoke(null, svcName) as? android.os.IBinder }.getOrNull() ?: continue
+                val iface = runCatching {
+                    val stub = Class.forName(stubName)
+                    stub.getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)
+                }.getOrNull() ?: continue
+                val methods = iface.javaClass.methods.filter { it.name == "setTaskWindowingMode" }
+                for (m in methods) {
+                    val pt = m.parameterTypes
+                    val invoked = when {
+                        pt.size == 3 && pt[0] == Int::class.javaPrimitiveType &&
+                            pt[1] == Int::class.javaPrimitiveType && pt[2] == Boolean::class.javaPrimitiveType ->
+                            runCatching { m.invoke(iface, taskId, 1, false); true }.getOrDefault(false)
+                        pt.size == 2 && pt[0] == Int::class.javaPrimitiveType &&
+                            pt[1] == Int::class.javaPrimitiveType ->
+                            runCatching { m.invoke(iface, taskId, 1); true }.getOrDefault(false)
+                        else -> false
+                    }
+                    if (invoked) return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun resolveWindowManagerService(): Any? = try {
+        val wmg = Class.forName("android.view.WindowManagerGlobal")
+        wmg.getMethod("getWindowManagerService").invoke(null)
+    } catch (_: Throwable) {
+        try {
+            val sm = Class.forName("android.os.ServiceManager")
+            val binder = sm.getMethod("getService", String::class.java).invoke(null, "window") as? android.os.IBinder
+                ?: return null
+            val stub = Class.forName("android.view.IWindowManager\$Stub")
+            stub.getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)
+        } catch (_: Throwable) {
             null
         }
     }

@@ -433,6 +433,12 @@ object VirtualDisplayManager {
         sendLine("TEXT $key $clean")?.startsWith("OK") == true
     }
 
+    suspend fun forceFullscreen(packageName: String, taskId: Int = -1): Boolean = withContext(Dispatchers.IO) {
+        val key = sanitizeKey(packageName)
+        val reply = sendLine("FULLSCREEN $key $taskId")
+        reply == "OK" || reply == "FALLBACK"
+    }
+
     private fun sendLine(
         cmd: String,
         connectTimeoutMs: Int = 2000,

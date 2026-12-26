@@ -962,15 +962,28 @@ object RootHelper {
     /**
      * Forces a clone task running on a Virtual Display into fullscreen mode (windowingMode 1)
      * and resizes it to fill the full virtual display dimensions (0,0,width,height).
+     * When [displayId] > 0, also attempts to move the task into a fullscreen stack on THAT
+     * exact display (critical for Android 10 where `am task set-windowing-mode` may not exist).
      */
     suspend fun ensureTaskFullscreenOnDisplay(
         packageName: String,
         width: Int,
-        height: Int
+        height: Int,
+        displayId: Int = -1
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isValidPackageName(packageName) || width <= 0 || height <= 0) return@withContext false
         val taskId = findTaskIdForPackage(packageName) ?: return@withContext false
+        if (displayId > 0) {
+            runCatching { VirtualDisplayManager.forceFullscreen(packageName, taskId) }
+        }
+        val sameDisplayFsStack = if (displayId > 0) {
+            findFullscreenStackIdOnDisplay(displayId)
+        } else null
         val cmd = buildString {
+            if (sameDisplayFsStack != null) {
+                append("am stack move-task ").append(taskId).append(' ').append(sameDisplayFsStack).append(" true >/dev/null 2>&1 || ")
+                append("cmd activity stack move-task ").append(taskId).append(' ').append(sameDisplayFsStack).append(" true >/dev/null 2>&1 || true; ")
+            }
             append("am task set-windowing-mode ").append(taskId).append(" 1 >/dev/null 2>&1 || ")
             append("cmd activity task set-windowing-mode ").append(taskId).append(" 1 >/dev/null 2>&1 || true; ")
             append("am task resize ").append(taskId).append(" 0 0 ").append(width).append(' ').append(height).append(" 2>&1 || ")
@@ -978,6 +991,38 @@ object RootHelper {
         }
         val res = runSuCommand(cmd, timeoutSec = 6L)
         res.exitCode == 0
+    }
+
+    private fun findFullscreenStackIdOnDisplay(displayId: Int): Int? {
+        if (displayId <= 0) return null
+        val dump = runSuCommand("dumpsys activity activities", timeoutSec = 6L)
+        if (dump.exitCode != 0 || dump.output.isBlank()) return null
+        var inTargetDisplay = false
+        var currentStackId: Int? = null
+        var isHomeStack = false
+        var isFullscreenStack = false
+        val dispHeaderRegex = Regex("""^Display #(\d+)\b""")
+        for (rawLine in dump.output.lineSequence()) {
+            val trimmed = rawLine.trim()
+            val dispMatch = dispHeaderRegex.find(trimmed)
+            if (dispMatch != null) {
+                inTargetDisplay = dispMatch.groupValues[1].toIntOrNull() == displayId
+                currentStackId = null
+                continue
+            }
+            if (!inTargetDisplay) continue
+            val stackMatch = STACK_HEADER_REGEX.find(trimmed)
+            if (stackMatch != null) {
+                currentStackId = stackMatch.groupValues[1].toIntOrNull()
+                isHomeStack = trimmed.contains("type=home", ignoreCase = true)
+                isFullscreenStack = trimmed.contains("mode=fullscreen", ignoreCase = true) &&
+                    !trimmed.contains("mode=freeform", ignoreCase = true)
+                if (currentStackId != null && currentStackId > 0 && !isHomeStack && isFullscreenStack) {
+                    return currentStackId
+                }
+            }
+        }
+        return null
     }
 
     private fun isResizeSuccess(res: ShellResult): Boolean {
@@ -1004,8 +1049,13 @@ object RootHelper {
         var isHomeTask = false
         for (rawLine in lines) {
             val trimmed = rawLine.trim()
-            if (trimmed.contains("Task{") || trimmed.startsWith("* Task") || trimmed.contains("taskId=")) {
-                val id = STRICT_TASK_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (trimmed.contains("Task{") ||
+                trimmed.startsWith("* Task") ||
+                trimmed.contains("Task id #") ||
+                trimmed.contains("taskId=")
+            ) {
+                val id = ANDROID10_TASK_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: STRICT_TASK_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     ?: TASK_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 if (id != null && id > 0) {
                     currentTaskId = id

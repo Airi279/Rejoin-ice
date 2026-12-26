@@ -50,7 +50,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,9 +90,9 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WaffleBorder
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -119,7 +118,15 @@ fun VirtualScreenViewerDialog(
     var lastTapOffset by remember { mutableStateOf<Offset?>(null) }
     var showTextBar by remember { mutableStateOf(false) }
     var textInput by remember { mutableStateOf("") }
-    val touchScope = rememberCoroutineScope()
+    val touchChannel = remember(account.packageName) { Channel<suspend () -> Unit>(Channel.UNLIMITED) }
+    LaunchedEffect(touchChannel) {
+        for (op in touchChannel) {
+            runCatching { op() }
+        }
+    }
+    DisposableEffect(touchChannel) {
+        onDispose { touchChannel.close() }
+    }
     val density = LocalDensity.current
     val rippleHalfPx = with(density) { 11.dp.toPx() }
 
@@ -343,7 +350,7 @@ fun VirtualScreenViewerDialog(
                                     lastTapOffset = offset
                                     val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
                                     val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
-                                    touchScope.launch {
+                                    touchChannel.trySend {
                                         VirtualDisplayManager.sendTap(
                                             account.packageName,
                                             coords.first,
@@ -368,13 +375,14 @@ fun VirtualScreenViewerDialog(
                                         lastTapOffset = start
                                         val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
                                         val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
-                                        touchScope.launch {
+                                        val dt = downTime
+                                        touchChannel.trySend {
                                             VirtualDisplayManager.sendTouch(
                                                 account.packageName,
                                                 MotionEvent.ACTION_DOWN,
                                                 coords.first,
                                                 coords.second,
-                                                downTime,
+                                                dt,
                                                 tw,
                                                 th
                                             )
@@ -389,13 +397,14 @@ fun VirtualScreenViewerDialog(
                                             lastMoveMs = now
                                             val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
                                             val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
-                                            touchScope.launch {
+                                            val dt = downTime
+                                            touchChannel.trySend {
                                                 VirtualDisplayManager.sendTouch(
                                                     account.packageName,
                                                     MotionEvent.ACTION_MOVE,
                                                     coords.first,
                                                     coords.second,
-                                                    downTime,
+                                                    dt,
                                                     tw,
                                                     th
                                                 )
@@ -405,13 +414,15 @@ fun VirtualScreenViewerDialog(
                                     onDragEnd = {
                                         val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
                                         val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
-                                        touchScope.launch {
+                                        val dt = downTime
+                                        val endCoords = lastCoords
+                                        touchChannel.trySend {
                                             VirtualDisplayManager.sendTouch(
                                                 account.packageName,
                                                 MotionEvent.ACTION_UP,
-                                                lastCoords.first,
-                                                lastCoords.second,
-                                                downTime,
+                                                endCoords.first,
+                                                endCoords.second,
+                                                dt,
                                                 tw,
                                                 th
                                             )
@@ -420,13 +431,15 @@ fun VirtualScreenViewerDialog(
                                     onDragCancel = {
                                         val tw = liveBitmap?.width?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_WIDTH
                                         val th = liveBitmap?.height?.takeIf { it > 0 } ?: VirtualDisplayManager.DEFAULT_HEIGHT
-                                        touchScope.launch {
+                                        val dt = downTime
+                                        val endCoords = lastCoords
+                                        touchChannel.trySend {
                                             VirtualDisplayManager.sendTouch(
                                                 account.packageName,
                                                 MotionEvent.ACTION_CANCEL,
-                                                lastCoords.first,
-                                                lastCoords.second,
-                                                downTime,
+                                                endCoords.first,
+                                                endCoords.second,
+                                                dt,
                                                 tw,
                                                 th
                                             )

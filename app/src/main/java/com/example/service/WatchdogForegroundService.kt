@@ -2310,9 +2310,12 @@ class WatchdogForegroundService : Service() {
                 )
                 vdLaunch.onSuccess { msg ->
                     WatchdogRuntimeHub.addLog(pkg, msg, isError = false)
+                    val dispIdForFs = targetVirtualDisplayId
                     serviceScope.launch {
                         delay(1_200L)
-                        RootHelper.ensureTaskFullscreenOnDisplay(pkg, vdW, vdH)
+                        RootHelper.ensureTaskFullscreenOnDisplay(pkg, vdW, vdH, dispIdForFs)
+                        delay(2_500L)
+                        RootHelper.ensureTaskFullscreenOnDisplay(pkg, vdW, vdH, dispIdForFs)
                     }
                 }.onFailure { err ->
                     WatchdogRuntimeHub.addLog(

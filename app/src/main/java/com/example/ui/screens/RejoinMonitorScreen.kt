@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Refresh
@@ -83,6 +85,7 @@ import com.example.data.WatchdogSettings
 import com.example.ui.components.CaramelPillButton
 import com.example.ui.components.MeltingChocolateDripHeader
 import com.example.ui.components.SundaeCard
+import com.example.ui.components.ApkInstallerDialog
 import com.example.ui.components.VirtualScreenViewerDialog
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarning
@@ -133,6 +136,10 @@ fun RejoinMonitorScreen(
     onRefreshRoot: () -> Unit,
     onCaptureThumbnails: () -> Unit = {},
     onAutoScanAddClones: () -> Unit = {},
+    isInstallingApk: Boolean = false,
+    apkInstallProgress: String? = null,
+    onInstallApkUris: (List<Uri>, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onInstallApkUrl: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onFetchVirtualFrame: suspend (String) -> Bitmap? = { null },
     onSendVirtualTap: (String, Float, Float) -> Unit = { _, _, _ -> },
     onSendVirtualSwipe: (String, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
@@ -158,6 +165,7 @@ fun RejoinMonitorScreen(
     }
     var logsExpanded by remember { mutableStateOf(false) }
     var viewingPackage by remember { mutableStateOf<String?>(null) }
+    var showApkInstaller by remember { mutableStateOf(false) }
     var showSamplePreview by remember { mutableStateOf(true) }
     val isSamplePreviewActive = enabledAccounts.isEmpty() && showSamplePreview
     val demoRuntimeStates = remember(isSamplePreviewActive, nowMs / 1000L) {
@@ -397,6 +405,15 @@ fun RejoinMonitorScreen(
                         borderColor = EmeraldPrimary.copy(alpha = 0.45f),
                         onClick = onAutoScanAddClones,
                         modifier = Modifier.testTag("go_to_accounts_button")
+                    )
+                    ToolbarPillButton(
+                        text = if (isInstallingApk) "กำลังโหลด..." else "โหลด APK",
+                        icon = Icons.Outlined.CloudDownload,
+                        containerColor = SurfaceSlateHigh,
+                        contentColor = EmeraldPrimary,
+                        borderColor = EmeraldPrimary.copy(alpha = 0.45f),
+                        onClick = { showApkInstaller = true },
+                        modifier = Modifier.testTag("open_apk_installer_button")
                     )
                 }
             }
@@ -781,6 +798,16 @@ fun RejoinMonitorScreen(
             onStop = { if (!isDemo) onStopSingle(pkg) },
             onRejoin = { if (!isDemo) onRejoinSingle(pkg) },
             onDismiss = { viewingPackage = null }
+        )
+    }
+
+    if (showApkInstaller) {
+        ApkInstallerDialog(
+            isInstalling = isInstallingApk,
+            progressText = apkInstallProgress,
+            onInstallFromUris = onInstallApkUris,
+            onInstallFromUrl = onInstallApkUrl,
+            onDismiss = { showApkInstaller = false }
         )
     }
 }

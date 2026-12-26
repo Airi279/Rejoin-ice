@@ -184,6 +184,8 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
     val hasOverlayPermission by viewModel.hasOverlayPermission.collectAsStateWithLifecycle()
     val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val isInstallingApk by viewModel.isInstallingApk.collectAsStateWithLifecycle()
+    val apkInstallProgress by viewModel.apkInstallProgress.collectAsStateWithLifecycle()
 
     val isMasterMode = settings.deviceMode == DeviceMode.MASTER
     var permissionDialogDismissed by rememberSaveable { mutableStateOf(false) }
@@ -442,6 +444,10 @@ private fun IceCreamRootApp(viewModel: MainViewModel) {
                             },
                             onCaptureThumbnails = viewModel::captureThumbnailsNow,
                             onAutoScanAddClones = { viewModel.scanRobloxClones(autoTriggered = false) },
+                            isInstallingApk = isInstallingApk,
+                            apkInstallProgress = apkInstallProgress,
+                            onInstallApkUris = viewModel::installApksFromUris,
+                            onInstallApkUrl = viewModel::downloadAndInstallApkFromUrl,
                             onFetchVirtualFrame = { pkg -> viewModel.fetchVirtualFrame(pkg, quality = 72) },
                             onSendVirtualTap = viewModel::sendVirtualTap,
                             onSendVirtualSwipe = viewModel::sendVirtualSwipe,

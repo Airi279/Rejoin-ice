@@ -11,8 +11,10 @@ import {
   Code2,
   Copy,
   Delete,
+  Download,
   ExternalLink,
   FolderCog,
+  FolderOpen,
   Keyboard,
   Layers,
   LayoutGrid,
@@ -346,10 +348,25 @@ export default function App() {
 
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [useVirtualDisplays, setUseVirtualDisplays] = useState(false);
+  const [vdResolution, setVdResolution] = useState<'match_tile' | '640x360' | '480x270' | '320x180'>('640x360');
+  const [showApkInstaller, setShowApkInstaller] = useState(false);
+  const [apkUrlInput, setApkUrlInput] = useState('');
+  const [apkStopAndRescan, setApkStopAndRescan] = useState(true);
+  const [apkUninstallFirst, setApkUninstallFirst] = useState(false);
+  const [apkStatusText, setApkStatusText] = useState<string | null>(null);
   const [viewingPkg, setViewingPkg] = useState<string | null>(null);
   const [viewerTap, setViewerTap] = useState<{ x: number; y: number } | null>(null);
   const [viewerTextOpen, setViewerTextOpen] = useState(false);
   const [viewerText, setViewerText] = useState('');
+
+  const vdResolutionOptions = [
+    { key: 'match_tile', label: 'เท่าเรียงจอ', hint: 'พอดีช่อง' },
+    { key: '640x360', label: '640×360', hint: 'มาตรฐาน' },
+    { key: '480x270', label: '480×270', hint: 'ประหยัด' },
+    { key: '320x180', label: '320×180', hint: 'ต่ำสุด' },
+  ] as const;
+  const activeVdLabel =
+    vdResolutionOptions.find((o) => o.key === vdResolution)?.label ?? '640×360';
 
   const handleStopOne = (pkg: string) => {
     setClones((prev) =>
@@ -623,6 +640,17 @@ export default function App() {
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>สแกนเพิ่มจอ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApkStatusText(null);
+                    setShowApkInstaller(true);
+                  }}
+                  className="h-[36px] px-3 rounded-full bg-[#362017] border border-[#4ADE80]/45 text-[#4ADE80] text-[11.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#43291E]"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>โหลด APK</span>
                 </button>
                 <button
                   type="button"
@@ -913,8 +941,16 @@ export default function App() {
                             const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
                             setViewerTap({ x: nx, y: ny });
                             if (useVirtualDisplays && displayId !== null) {
+                              const [vw, vh] =
+                                vdResolution === '480x270'
+                                  ? [480, 270]
+                                  : vdResolution === '320x180'
+                                    ? [320, 180]
+                                    : vdResolution === 'match_tile'
+                                      ? [420, 270]
+                                      : [640, 360];
                               showToast(
-                                `ส่งทัชไปยัง D${displayId} (${Math.round(nx * 640)}, ${Math.round(ny * 360)})`
+                                `ส่งทัชไปยัง D${displayId} (${Math.round(nx * vw)}, ${Math.round(ny * vh)})`
                               );
                             } else {
                               showToast('เปิดโหมด Virtual: ON เพื่อส่งทัชตรงเข้าจอเสมือน');
@@ -938,7 +974,7 @@ export default function App() {
                           </div>
                           <div className="text-[10px] font-mono text-[#D7C0AE]">
                             {useVirtualDisplays && isRunning
-                              ? 'แตะที่ใดก็ได้เพื่อส่งพิกัดทัช • 640×360 @ 160dpi'
+                              ? `แตะที่ใดก็ได้เพื่อส่งพิกัดทัช • ${activeVdLabel}`
                               : 'กด Start / Rejoin หรือเปิด Virtual: ON เพื่อทดลองแตะ'}
                           </div>
                           {viewerTap && (
@@ -1399,6 +1435,49 @@ export default function App() {
                           จัดเรียงหน้าต่างอัตโนมัติ (Auto-Tile)
                         </span>
                         <ToggleSwitch checked={autoTileWindows} onChange={setAutoTileWindows} />
+                      </div>
+                      <div className="pt-2 border-t border-[#3A271E]/70 space-y-2">
+                        <div>
+                          <div className="text-[13px] font-semibold text-[#FFF8E7]">
+                            ความละเอียดจอเสมือน (Virtual Display)
+                          </div>
+                          <div className="text-[11px] text-[#A68974] mt-0.5">
+                            เลือกขนาดจอเสมือน — เท่าเรียงจอ (พอดี 1 ช่องเหมือนตอนเรียงจอปกติ) หรือเลือกขนาดคงที่
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {vdResolutionOptions.map((opt) => {
+                            const selected = vdResolution === opt.key;
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                onClick={() => {
+                                  setVdResolution(opt.key);
+                                  showToast(`ตั้งความละเอียดจอเสมือนเป็น ${opt.label} แล้ว`);
+                                }}
+                                className="h-[48px] rounded-xl border flex flex-col items-center justify-center cursor-pointer transition-colors"
+                                style={{
+                                  backgroundColor: selected ? 'rgba(74,222,128,0.14)' : '#2C1B13',
+                                  borderColor: selected ? 'rgba(74,222,128,0.7)' : 'rgba(198,139,89,0.35)',
+                                }}
+                              >
+                                <span
+                                  className="text-[12px] font-bold font-mono leading-tight"
+                                  style={{ color: selected ? '#4ADE80' : '#FFF8E7' }}
+                                >
+                                  {opt.label}
+                                </span>
+                                <span
+                                  className="text-[10.5px] leading-tight"
+                                  style={{ color: selected ? 'rgba(74,222,128,0.9)' : '#A68974' }}
+                                >
+                                  {opt.hint}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                       <div className="pt-2 border-t border-[#3A271E]/70 flex items-center justify-between gap-3">
                         <span className="text-[13px] text-[#FFF8E7]">
@@ -2611,6 +2690,123 @@ export default function App() {
                 className="px-4 py-2 rounded-xl text-[13px] font-bold bg-[#4ADE80] text-[#160D09] disabled:opacity-40"
               >
                 เริ่มเปิด ({selectedStartPkgs.length} จอ)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showApkInstaller && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setShowApkInstaller(false)}
+        >
+          <div
+            className="w-full max-w-[380px] rounded-[20px] border border-[#C68B59]/45 bg-[#1B110D] p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2">
+              <Download className="w-5 h-5 text-[#4ADE80]" />
+              <div className="text-[16px] font-bold text-[#FFF8E7]">โหลด / ติดตั้ง APK</div>
+            </div>
+
+            <p className="text-[12px] leading-[17px] text-[#D7C0AE]">
+              เลือกไฟล์ .apk ในเครื่อง (เลือกพร้อมกันหลายไฟล์ได้) หรือวางลิงก์ดาวน์โหลดตรง ติดตั้งผ่าน Root (pm install -r -d)
+            </p>
+
+            <label className="w-full h-[46px] rounded-xl border border-[#4ADE80]/65 text-[#4ADE80] text-[13px] font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-[#4ADE80]/10 transition-colors">
+              <FolderOpen className="w-4 h-4" />
+              <span>เลือกไฟล์ APK (ติดตั้งทั้งหมด)</span>
+              <input
+                type="file"
+                accept=".apk,application/vnd.android.package-archive"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length === 0) return;
+                  const msg = `พรีวิว: เตรียมติดตั้ง ${files.length} ไฟล์ (${files[0].name})${apkUninstallFirst ? ' • ลบตัวเก่าก่อนลงใหม่' : ''}${apkStopAndRescan ? ' • ปิดตัวโคลนและสแกนใหม่หลังติดตั้ง' : ''}`;
+                  setApkStatusText(msg);
+                  addLog('APK', msg);
+                  showToast(`พรีวิว: เลือก ${files.length} ไฟล์ APK แล้ว (ติดตั้งจริงบนแอป Android)`);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+
+            <div className="space-y-1">
+              <label className="text-[11px] text-[#D7C0AE]">หรือวางลิงก์ APK (https://...)</label>
+              <input
+                type="url"
+                value={apkUrlInput}
+                onChange={(e) => setApkUrlInput(e.target.value)}
+                placeholder="https://example.com/app.apk"
+                className="w-full h-[42px] px-3 rounded-xl bg-[#2C1B13] border border-[#C68B59]/45 text-[13px] text-[#FFF8E7] placeholder:text-[#8E7360] outline-none focus:border-[#E09145]"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-[12px] text-[#FFF8E7] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={apkStopAndRescan}
+                onChange={(e) => setApkStopAndRescan(e.target.checked)}
+                className="accent-[#4ADE80] w-4 h-4"
+              />
+              <span>ปิดตัวโคลนก่อนติดตั้ง + สแกนหาตัวโคลนหลังติดตั้ง</span>
+            </label>
+
+            <div className="space-y-1">
+              <label className="flex items-center gap-2 text-[12px] font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={apkUninstallFirst}
+                  onChange={(e) => setApkUninstallFirst(e.target.checked)}
+                  className="accent-[#E09145] w-4 h-4"
+                />
+                <span className={apkUninstallFirst ? 'text-[#E09145]' : 'text-[#FFF8E7]'}>
+                  ลบตัวเก่าออกก่อน แล้วค่อยลงตัวใหม่
+                </span>
+              </label>
+              {apkUninstallFirst && (
+                <p className="pl-6 text-[11px] leading-[15px] text-[#D7C0AE]">
+                  ใช้เวลาอัปเดตแล้วลายเซ็น/เวอร์ชันชน (คุกกี้และข้อมูลล็อกอินเดิมของแพ็กเกจนั้นจะถูกลบ)
+                </p>
+              )}
+            </div>
+
+            {apkStatusText && (
+              <div className="rounded-xl border border-[#4ADE80]/35 bg-[#4ADE80]/10 px-3 py-2 text-[12px] text-[#FFF8E7]">
+                {apkStatusText}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowApkInstaller(false)}
+                className="px-4 py-2 rounded-xl text-[13px] text-[#A68974] hover:text-[#FFF8E7] cursor-pointer"
+              >
+                ปิด
+              </button>
+              <button
+                type="button"
+                disabled={!apkUrlInput.trim()}
+                onClick={() => {
+                  const trimmed = apkUrlInput.trim();
+                  if (!/^https?:\/\/\S+/i.test(trimmed)) {
+                    const err = 'ลิงก์ไม่ถูกต้อง (รองรับเฉพาะ http:// หรือ https://)';
+                    setApkStatusText(err);
+                    showToast(err);
+                    return;
+                  }
+                  const msg = `พรีวิว: ดาวน์โหลดจากลิงก์และติดตั้งผ่าน Root${apkUninstallFirst ? ' • ลบตัวเก่าก่อนลงใหม่' : ''}${apkStopAndRescan ? ' • ปิดและสแกนใหม่หลังติดตั้ง' : ''}`;
+                  setApkStatusText(msg);
+                  addLog('APK', msg);
+                  showToast('พรีวิว: บันทึกคำสั่งโหลดแล้ว (ติดตั้งจริงบนแอป Android)');
+                }}
+                className="px-4 py-2 rounded-xl text-[13px] font-bold bg-[#E09145] text-[#160D09] disabled:opacity-40 cursor-pointer"
+              >
+                โหลดและติดตั้ง
               </button>
             </div>
           </div>

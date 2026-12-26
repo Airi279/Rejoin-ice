@@ -35,6 +35,7 @@ import com.example.data.WorkerSlotState
 import com.example.data.WorkerStatusSnapshot
 import com.example.service.WatchdogForegroundService
 import com.example.service.WatchdogRuntimeHub
+import com.example.system.ApkInstallerHelper
 import com.example.system.AutoexecInstaller
 import com.example.system.CookieParser
 import com.example.system.CookieValidator
@@ -102,6 +103,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hasAllFilesAccess = MutableStateFlow(AutoexecInstaller.hasAllFilesAccess())
     val hasAllFilesAccess: StateFlow<Boolean> = _hasAllFilesAccess.asStateFlow()
+
+    private val _isInstallingApk = MutableStateFlow(false)
+    val isInstallingApk: StateFlow<Boolean> = _isInstallingApk.asStateFlow()
+
+    private val _apkInstallProgress = MutableStateFlow<String?>(null)
+    val apkInstallProgress: StateFlow<String?> = _apkInstallProgress.asStateFlow()
 
     // Per-device cooldown so Master won't double-send while Worker is booting/consuming deliveries
     private val lastAutoFulfillByDevice = mutableMapOf<String, Long>()
@@ -2386,6 +2393,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             snapshot = snapshot
         ).onSuccess {
             WatchdogRuntimeHub.setSyncStatusText("ซิงก์หลังล็อกเอาต์แล้ว ($deviceName • ว่าง $freeSlots/${enabledAccounts.size})")
+        }
+    }
+
+    fun installApksFromUris(uris: List<Uri>, stopAndRescan: Boolean, uninstallFirst: Boolean = false) {
+        if (_isInstallingApk.value || uris.isEmpty()) return
+        viewModelScope.launch {
+            _isInstallingApk.value = true
+            _apkInstallProgress.value = "กำลังตรวจสอบสิทธิ์ Root..."
+            try {
+                val rooted = isRooted.value ?: RootHelper.isRooted().also { WatchdogRuntimeHub.setRooted(it) }
+                if (!rooted) {
+                    val msg = "ต้องใช้สิทธิ์ Root (su) เพื่อติดตั้ง APK แบบเงียบเข้ากับระบบรีจอย"
+                    _apkInstallProgress.value = msg
+                    emitMessage(msg)
+                    return@launch
+                }
+                if (stopAndRescan) {
+                    _apkInstallProgress.value = "กำลังปิดตัวโคลนก่อนติดตั้ง..."
+                    if (isWatchdogRunning.value) {
+                        WatchdogForegroundService.stopWatchdog(appContext)
+                    } else {
+                        val existingPkgs = accounts.value.map { it.packageName }
+                        if (existingPkgs.isNotEmpty()) {
+                            RootHelper.forceStopPackages(existingPkgs)
+                        }
+                    }
+                }
+                val result = ApkInstallerHelper.installFromUris(
+                    context = appContext,
+                    uris = uris,
+                    uninstallBeforeInstall = uninstallFirst
+                ) { status ->
+                    _apkInstallProgress.value = status
+                }
+                _apkInstallProgress.value = result.message
+                WatchdogRuntimeHub.addLog("APK", result.message, isError = result.succeeded == 0)
+                emitMessage(result.message)
+                if (stopAndRescan && result.succeeded > 0) {
+                    scanRobloxClones(autoTriggered = false)
+                }
+            } finally {
+                _isInstallingApk.value = false
+            }
+        }
+    }
+
+    fun downloadAndInstallApkFromUrl(url: String, stopAndRescan: Boolean, uninstallFirst: Boolean = false) {
+        if (_isInstallingApk.value || url.isBlank()) return
+        viewModelScope.launch {
+            _isInstallingApk.value = true
+            _apkInstallProgress.value = "กำลังตรวจสอบสิทธิ์ Root..."
+            try {
+                val rooted = isRooted.value ?: RootHelper.isRooted().also { WatchdogRuntimeHub.setRooted(it) }
+                if (!rooted) {
+                    val msg = "ต้องใช้สิทธิ์ Root (su) เพื่อดาวน์โหลดและติดตั้ง APK"
+                    _apkInstallProgress.value = msg
+                    emitMessage(msg)
+                    return@launch
+                }
+                if (stopAndRescan) {
+                    _apkInstallProgress.value = "กำลังปิดตัวโคลนก่อนติดตั้ง..."
+                    if (isWatchdogRunning.value) {
+                        WatchdogForegroundService.stopWatchdog(appContext)
+                    } else {
+                        val existingPkgs = accounts.value.map { it.packageName }
+                        if (existingPkgs.isNotEmpty()) {
+                            RootHelper.forceStopPackages(existingPkgs)
+                        }
+                    }
+                }
+                val result = ApkInstallerHelper.downloadAndInstallFromUrl(
+                    context = appContext,
+                    rawUrl = url,
+                    uninstallBeforeInstall = uninstallFirst
+                ) { status ->
+                    _apkInstallProgress.value = status
+                }
+                _apkInstallProgress.value = result.message
+                WatchdogRuntimeHub.addLog("APK", result.message, isError = result.succeeded == 0)
+                emitMessage(result.message)
+                if (stopAndRescan && result.succeeded > 0) {
+                    scanRobloxClones(autoTriggered = false)
+                }
+            } finally {
+                _isInstallingApk.value = false
+            }
         }
     }
 
